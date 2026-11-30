@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      # tests/converse.rs starts tests/converse_stand_in.py with the runner's python3
+      - run: python3 --version
+      - run: cargo test
+      - run: cargo check --no-default-features --features native-tls
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+      # Cargo.lock holds the latest AWS SDK, which needs a newer Rust: resolved again for rust-version 1.88
+      - run: cargo generate-lockfile
+      - run: cargo test
