@@ -1,7 +1,7 @@
 //! Each tool on a stub of the API on 127.0.0.1, run as a model's tool use is (`Datacircle::result`) and by name
 //! (`Datacircle::run`): its answers, its failures (404, 429, 502, down, a timeout) and what the model reads of each; a
-//! model's message answered by `results`; a stream's events gathered by `Accumulator`. `DATACIRCLE_LIVE=1` calls the
-//! API itself too.
+//! model's message answered by `results`; a stream's events gathered by `Accumulator`; every call asking a packed
+//! answer. `DATACIRCLE_LIVE=1` calls the API itself too.
 
 mod common;
 
@@ -84,6 +84,17 @@ async fn stub(paths: Arc<Mutex<Vec<String>>>) -> String {
                 }
                 "/plans" if query.contains('-') => Answer::json(200, r#"{"total":0,"plans":[]}"#),
                 "/plans" => Answer::json(200, r#"{"total":1,"plans":[{"provider":"Bright Data","rank":2}]}"#),
+                // As the API answers plans=best: each API's best plan alone, and how many it has there.
+                "/providers/bright-data" if request.query("plans").as_deref() == Some("best") => Answer::json(
+                    200,
+                    r#"{"provider":"Bright Data","apis":[{"api":"Employee profile","planCount":1,"plans":[{"plan":"C"}]},{"api":"Employee email","rank":4,"planCount":2,"plans":[{"plan":"A","rank":4}]}]}"#,
+                ),
+                "/providers/bright-data" if request.query("plans").as_deref() == Some("none") => Answer::json(
+                    200,
+                    r#"{"provider":"Bright Data","apis":[{"api":"Employee email","rank":4,"planCount":2}]}"#,
+                ),
+                // An API's entry with no plans key, as plans=none gives it.
+                "/providers/bare" => Answer::json(200, r#"{"provider":"Bare","apis":[{"api":"Employee email","rank":2,"planCount":5}]}"#),
                 "/providers/bright-data" => Answer::json(
                     200,
                     r#"{"provider":"Bright Data","apis":[{"api":"Employee profile","plans":[{"plan":"C"}]},{"api":"Employee email","rank":4,"plans":[{"plan":"B","rank":9},{"plan":"A","rank":4}]}]}"#,
@@ -176,6 +187,18 @@ async fn calls() {
         ),
         (
             "datacircle_provider",
+            r#"{"slug":"bright-data"}"#,
+            false,
+            r#""best":{"plan":"A"},"plans":2,"rank":4"#,
+        ),
+        (
+            "datacircle_provider",
+            r#"{"slug":"bare"}"#,
+            false,
+            r#""apis":[{"api":"Employee email","plans":5,"rank":2}]"#,
+        ),
+        (
+            "datacircle_provider",
             r#"{"slug":"bright-data","limit":1}"#,
             false,
             r#""ranked":1"#,
@@ -191,6 +214,12 @@ async fn calls() {
             r#"{"slug":"nope"}"#,
             true,
             "no API has the slug nope. datacircle_list_apis gives every API's slug. A provider's plans: datacircle_search_plans",
+        ),
+        (
+            "datacircle_best_plans",
+            r#"{"slug":"bright data"}"#,
+            true,
+            "Bright Data is a provider, not an API: datacircle_provider with slug bright-data gives its rank and best plan on each API. datacircle_list_apis gives every API's slug.",
         ),
         (
             "datacircle_best_plans",
@@ -268,6 +297,11 @@ async fn calls() {
         let paths = paths.lock().unwrap().clone();
         assert_eq!(paths[2], "/apis/email-finder/best?limit=2", "{how}");
         assert_eq!(paths[10], "/plans?query=bright+data&sort=price", "{how}");
+        assert_eq!(paths[11], "/providers/bright-data?plans=best", "{how}");
+        assert!(
+            paths.iter().any(|path| path == "/providers/bright-data?plans=none"),
+            "{how}: a provider sent as an API, read by name alone: {paths:?}"
+        );
     }
     let (failed, text) = by_name(&datacircle, "get_time", "{}").await;
     assert!(
@@ -512,6 +546,83 @@ fn accumulator() {
     assert_eq!(tool_uses(&message).len(), 3);
 }
 
+/// Every call asks for a packed answer and reads it unpacked: some of the API's answers pass 10 MB whole.
+#[tokio::test]
+async fn gzip() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    let base = serve(move |request: Request| {
+        let seen = Arc::clone(&seen);
+        async move {
+            seen.lock().unwrap().push((request.target.clone(), request.gzip()));
+            // 2,000 APIs: about 200 kB whole, a few kB packed.
+            let many: Vec<String> = (0..2000)
+                .map(|n| format!(r#"{{"api":"API {n}","slug":"api-{n}","plans":3,"sheetPage":"https://datacircle.dev/{n}"}}"#))
+                .collect();
+            match request.path() {
+                "/apis" => Answer::json(200, format!("[{}]", many.join(","))),
+                "/apis/email-finder/best" => {
+                    Answer::json(200, r#"{"api":"Employee email","plans":[{"provider":"A","rank":1}]}"#)
+                }
+                "/plans" => Answer::json(200, r#"{"total":1,"plans":[{"provider":"Bright Data","rank":2}]}"#),
+                "/providers/bright-data" => Answer::json(
+                    200,
+                    r#"{"provider":"Bright Data","apis":[{"api":"Employee email","rank":4,"planCount":2,"plans":[{"plan":"A","rank":4}]}]}"#,
+                ),
+                _ => Answer::json(404, r#"{"error":"no API has the slug nope"}"#),
+            }
+        }
+    })
+    .await;
+    let datacircle = Datacircle::builder().base_url(&base).build();
+    let cases = [
+        ("datacircle_list_apis", "{}", false, r#""total":2000"#),
+        (
+            "datacircle_best_plans",
+            r#"{"slug":"email-finder"}"#,
+            false,
+            r#""provider":"A""#,
+        ),
+        (
+            "datacircle_search_plans",
+            r#"{"query":"bright"}"#,
+            false,
+            r#""provider":"Bright Data""#,
+        ),
+        (
+            "datacircle_provider",
+            r#"{"slug":"bright-data"}"#,
+            false,
+            r#""plans":2"#,
+        ),
+        // A 404's words, packed too.
+        (
+            "datacircle_best_plans",
+            r#"{"slug":"nope"}"#,
+            true,
+            "no API has the slug nope.",
+        ),
+    ];
+    for (how, call) in [("as a tool use", 0), ("by name", 1)] {
+        asked.lock().unwrap().clear();
+        for (name, input, fails, has) in cases {
+            let (failed, text) = if call == 0 {
+                as_model(&datacircle, name, input).await
+            } else {
+                by_name(&datacircle, name, input).await
+            };
+            assert_eq!(failed, fails, "{how} {name}({input}) = {text}");
+            assert!(text.contains(has), "{how} {name}({input}) = {text:.300}");
+        }
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 6, "{how}: {asked:?}");
+        assert!(
+            asked.iter().all(|(_, gzip)| *gzip),
+            "{how}: a call asked no gzip: {asked:?}"
+        );
+    }
+}
+
 /// A 429 is waited for once, as its Retry-After says; a second one is the model's to read.
 #[tokio::test]
 async fn rate_limit() {
@@ -608,7 +719,7 @@ async fn live() {
             "datacircle_best_plans",
             r#"{"slug":"bright-data"}"#,
             true,
-            r#"{"error":"#,
+            r#"{"error":"Bright Data is a provider, not an API: datacircle_provider with slug bright-data"#,
         ),
     ];
     for (how, call) in [("as a tool use", 0), ("by name", 1)] {

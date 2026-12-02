@@ -1,9 +1,11 @@
-//! A small HTTP server on 127.0.0.1 for the tests: each request handed to a function, its answer written back, the
-//! connection closed.
+//! A small HTTP server on 127.0.0.1 for the tests: each request handed to a function, its answer written back (packed
+//! when the request asked gzip), the connection closed.
 
 #![allow(dead_code)]
 
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{future::Future, io::Write, sync::Arc, time::Duration};
+
+use flate2::{Compression, write::GzEncoder};
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -16,6 +18,8 @@ pub struct Request {
     pub method: String,
     /// Its path and query, as sent.
     pub target: String,
+    /// Its headers, each name in lowercase.
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
@@ -32,6 +36,18 @@ impl Request {
 
     pub fn json(&self) -> serde_json::Value {
         serde_json::from_slice(&self.body).unwrap_or_default()
+    }
+
+    /// A header's value, by its name in any case.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let name = name.to_ascii_lowercase();
+        self.headers.iter().find(|(n, _)| *n == name).map(|(_, v)| v.as_str())
+    }
+
+    /// Whether it asked for a packed answer.
+    pub fn gzip(&self) -> bool {
+        self.header("accept-encoding")
+            .is_some_and(|accepted| accepted.contains("gzip"))
     }
 }
 
@@ -86,9 +102,16 @@ where
             let handle = Arc::clone(&handle);
             tokio::spawn(async move {
                 let Some(request) = read(&mut socket).await else { return };
-                let answer = handle(request).await;
+                let gzip = request.gzip();
+                let mut answer = handle(request).await;
                 if let Some(delay) = answer.delay {
                     tokio::time::sleep(delay).await;
+                }
+                if gzip && !answer.body.is_empty() {
+                    let mut packer = GzEncoder::new(Vec::new(), Compression::default());
+                    packer.write_all(&answer.body).expect("packed");
+                    answer.body = packer.finish().expect("packed");
+                    answer.headers.push(("Content-Encoding".into(), "gzip".into()));
                 }
                 let mut head = format!(
                     "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n",
@@ -126,10 +149,14 @@ async fn read(socket: &mut tokio::net::TcpStream) -> Option<Request> {
     let mut first = lines.next()?.split(' ');
     let method = first.next()?.to_owned();
     let target = first.next()?.to_owned();
-    let length = lines
+    let headers: Vec<(String, String)> = lines
         .filter_map(|line| line.split_once(':'))
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
+    let length = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.parse::<usize>().ok())
         .unwrap_or(0);
     let mut body = data[end..].to_vec();
     while body.len() < length {
@@ -139,7 +166,12 @@ async fn read(socket: &mut tokio::net::TcpStream) -> Option<Request> {
         }
         body.extend_from_slice(&chunk[..n]);
     }
-    Some(Request { method, target, body })
+    Some(Request {
+        method,
+        target,
+        headers,
+        body,
+    })
 }
 
 /// An address nothing answers on: a port bound, then let go.

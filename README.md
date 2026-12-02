@@ -4,19 +4,19 @@ Find the best GTM APIs. We benchmark all the GTM APIs and we put the results on 
 
 Our website: https://datacircle.dev
 
-This Rust crate gives Amazon Bedrock's Converse API four tools that call Datacircle's open API, https://api.datacircle.dev/v1. You pass the tools to `converse` or `converse_stream` of the [AWS SDK for Rust](https://github.com/awslabs/aws-sdk-rust). Bedrock does not run tools. This crate runs each Datacircle tool call from the model. You get each tool result, ready to send back to the model. You need no key and no account.
+This Rust crate gives Amazon Bedrock's Converse API four tools that call Datacircle's open API, https://api.datacircle.dev/v1. You pass the tools to `converse` or `converse_stream` of the [AWS SDK for Rust](https://github.com/awslabs/aws-sdk-rust). This crate runs each Datacircle tool call from the model. Bedrock runs no tools on the model's behalf. You get each tool result, ready to send back to the model. You need no key and no account.
 
 | Tool | What the tool gives | Call |
 | --- | --- | --- |
 | `datacircle_list_apis` | Every GTM API on Datacircle, with the API's slug, number of plans, number of providers and best plan | `GET /apis` |
 | `datacircle_best_plans` | One API's plans, sorted by score out of 100, best first. Each plan comes with a rank and a price per 1,000 calls | `GET /apis/{slug}/best` |
 | `datacircle_search_plans` | Plans that match a provider or plan name, on all APIs or on one API. You can sort them by score, provider or price | `GET /plans` |
-| `datacircle_provider` | The APIs a provider sells, and the provider's rank on each API | `GET /providers/{slug}` |
+| `datacircle_provider` | The APIs a provider sells, with the provider's rank and best plan on each API | `GET /providers/{slug}?plans=best` |
 
 ## Install
 
 ```sh
-cargo add bedrock-datacircle --git https://github.com/waynehamadi/bedrock-rust-datacircle --tag v0.1.0
+cargo add bedrock-datacircle --git https://github.com/waynehamadi/bedrock-rust-datacircle --tag v0.1.1
 cargo add aws-config aws-sdk-bedrockruntime
 cargo add tokio --features full
 ```

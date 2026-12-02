@@ -9,7 +9,7 @@
 //! | `datacircle_list_apis` | `GET /apis` | every API on the sheet, its slug and its best plan |
 //! | `datacircle_best_plans` | `GET /apis/{slug}/best` | an API's plans, best first |
 //! | `datacircle_search_plans` | `GET /plans` | plans by API, provider or plan name, by score, name or price |
-//! | `datacircle_provider` | `GET /providers/{slug}` | the APIs one provider sells and its rank on each |
+//! | `datacircle_provider` | `GET /providers/{slug}?plans=best` | the APIs one provider sells, its rank and best plan on each |
 //!
 //! [`Datacircle::tools`] gives their tool specs for a request's `ToolConfiguration`. Bedrock runs no tool:
 //! [`Datacircle::results`] runs each tool use of the model's message and gives the user message that answers them,
